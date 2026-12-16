@@ -29,6 +29,7 @@ fired automatically.
 - [Space substitutions](#space-substitutions)
 - [Alternative / Unicode encoders](#alternative--unicode-encoders)
 - [Zero-width / combining insertion](#zero-width--combining-insertion)
+- [Whole-region encoders](#whole-region-encoders)
 - [Memory and storage modes](#memory-and-storage-modes)
 - [Build](#build)
 - [Install in Burp Suite](#install-in-burp-suite)
@@ -199,8 +200,9 @@ Notes:
   unchanged.
 - **Fullwidth** forms NFKC-normalize back to ASCII, so they bypass filters that check before
   normalization; space maps to the ideographic space `U+3000`.
-- **Homoglyph** uses visual look-alikes for a curated set (`< > / \ ' " a c e o p x i`); unmapped
-  characters are left unchanged. Look-alikes are not guaranteed to normalize.
+- **Homoglyph** uses visual look-alikes (mostly Cyrillic) for a curated set — most ASCII letters
+  (`a c e i j o p s x y` and `A B C E H I J K M O P S T X Y`) plus symbols (`< > / \ ' " ; . - :`);
+  unmapped characters are left unchanged. Look-alikes are not guaranteed to normalize.
 
 ---
 
@@ -217,6 +219,22 @@ the permutation. Off by default.
 | Append ZERO WIDTH JOINER (U+200D) | `<` + U+200D |
 | Append ZERO WIDTH NO-BREAK SPACE (U+FEFF) | `<` + U+FEFF |
 | Append COMBINING ACUTE (U+0301) | `<` + U+0301 |
+
+---
+
+## Whole-region encoders
+
+Unlike every other group, these are **not per-character**: they take the entire text between a tag
+pair and encode it as one blob (and encode each tag pair independently if there are several). Useful
+when the attacked parameter is itself Base64/hex. They run in addition to the per-character
+permutations. Off by default. Example for `<encodeperm>admin</encodeperm>`:
+
+| Encoder | marked text becomes |
+|---|---|
+| Base64 | `YWRtaW4=` |
+| Base64 URL-safe | `YWRtaW4=` |
+| Base64 (no padding) | `YWRtaW4` |
+| Hex | `61646d696e` |
 
 ---
 

@@ -11,6 +11,7 @@ import burp.api.montoya.ui.editor.HttpRequestEditor;
 import burp.api.montoya.ui.editor.HttpResponseEditor;
 import com.encodeperm.Encoders.CharEncoder;
 import com.encodeperm.Encoders.Named;
+import com.encodeperm.Encoders.StringEncoder;
 import com.encodeperm.RequestVariantEngine.Result;
 import com.encodeperm.RequestVariantEngine.Variant;
 
@@ -67,6 +68,7 @@ public class EncodePermTab extends JPanel {
 
     private final JTextArea requestArea = new JTextArea(14, 72);
     private final List<JCheckBox> charBoxes = new ArrayList<>();
+    private final List<JCheckBox> regionBoxes = new ArrayList<>();
 
     private final ResultsModel resultsModel = new ResultsModel();
     private final JTable resultsTable = new JTable(resultsModel);
@@ -166,6 +168,19 @@ public class EncodePermTab extends JPanel {
             }
             p.add(section);
         }
+        // Whole-region encoders (replace the entire marked text, not per character).
+        JPanel region = new JPanel();
+        region.setLayout(new BoxLayout(region, BoxLayout.Y_AXIS));
+        region.setBorder(BorderFactory.createTitledBorder("Whole-region (replace entire marked text)"));
+        region.setAlignmentX(LEFT_ALIGNMENT);
+        for (Named<StringEncoder> e : Encoders.stringEncoders()) {
+            JCheckBox cb = new JCheckBox(e.label, false);
+            cb.putClientProperty("id", e.id);
+            regionBoxes.add(cb);
+            region.add(cb);
+        }
+        p.add(region);
+
         JPanel buttons = new JPanel(new GridLayout(1, 2, 4, 0));
         JButton all = new JButton("All");
         JButton none = new JButton("None");
@@ -269,6 +284,18 @@ public class EncodePermTab extends JPanel {
         return list;
     }
 
+    private List<Named<StringEncoder>> selectedRegionEncoders() {
+        List<Named<StringEncoder>> list = new ArrayList<>();
+        for (Named<StringEncoder> e : Encoders.stringEncoders()) {
+            for (JCheckBox cb : regionBoxes) {
+                if (cb.isSelected() && e.id.equals(cb.getClientProperty("id"))) {
+                    list.add(e);
+                }
+            }
+        }
+        return list;
+    }
+
     /** How much of each request/response to keep in memory during an attack. */
     private enum StorageMode {
         FULL("requests + responses"),
@@ -293,8 +320,9 @@ public class EncodePermTab extends JPanel {
                     + RequestVariantEngine.OPEN_TAG + "..." + RequestVariantEngine.CLOSE_TAG + ".");
             return false;
         }
-        if (selectedEncoders().isEmpty() && !caseBox.isSelected()) {
-            status.setText("Select at least one encoder (or enable Case permutations).");
+        if (selectedEncoders().isEmpty() && !caseBox.isSelected()
+                && selectedRegionEncoders().isEmpty()) {
+            status.setText("Select at least one encoder (char, whole-region, or Case permutations).");
             return false;
         }
         return true;
@@ -307,8 +335,11 @@ public class EncodePermTab extends JPanel {
         int cap = Math.min((Integer) maxPermSpinner.getValue(), PREVIEW_LIMIT);
         Result r = RequestVariantEngine.generate(requestArea.getText(), selectedEncoders(),
                 caseBox.isSelected(), cap);
-        resultsModel.setVariants(r.variants);
-        status.setText(statusFor(r) + " — preview only (up to " + PREVIEW_LIMIT + "), not sent.");
+        List<Variant> all = new ArrayList<>(r.variants);
+        all.addAll(RequestVariantEngine.wholeRegion(requestArea.getText(), selectedRegionEncoders()));
+        resultsModel.setVariants(all);
+        status.setText(all.size() + " request(s), " + r.slotCount + " marked char(s)"
+                + " — preview only (up to " + PREVIEW_LIMIT + "), not sent.");
     }
 
     private String statusFor(Result r) {
@@ -392,6 +423,7 @@ public class EncodePermTab extends JPanel {
         }
         final String template = requestArea.getText();
         final List<Named<CharEncoder>> encoders = selectedEncoders();
+        final List<Named<StringEncoder>> regionEncoders = selectedRegionEncoders();
         final boolean casePerm = caseBox.isSelected();
         final int cap = (Integer) maxPermSpinner.getValue();
 
@@ -409,14 +441,15 @@ public class EncodePermTab extends JPanel {
         final boolean updateCL = updateCLBox.isSelected();
 
         attackThread = new Thread(
-                () -> runAttack(service, updateCL, mode, template, encoders, casePerm, cap),
+                () -> runAttack(service, updateCL, mode, template, encoders, regionEncoders, casePerm, cap),
                 "encodeperm-attack");
         attackThread.setDaemon(true);
         attackThread.start();
     }
 
     private void runAttack(HttpService service, boolean updateCL, StorageMode mode, String template,
-                           List<Named<CharEncoder>> encoders, boolean casePerm, int cap) {
+                           List<Named<CharEncoder>> encoders, List<Named<StringEncoder>> regionEncoders,
+                           boolean casePerm, int cap) {
         final List<Row> buffer = new ArrayList<>();
         final long[] lastFlush = {System.currentTimeMillis()};
         final int[] sent = {0};
@@ -428,37 +461,16 @@ public class EncodePermTab extends JPanel {
                         if (cancelled) {
                             return false;
                         }
-                        Row row = new Row(v);
-                        try {
-                            HttpRequest request = buildRequest(service, v.request, updateCL);
-                            long t0 = System.nanoTime();
-                            HttpRequestResponse rr = api.http().sendRequest(request);
-                            row.timeMs = (System.nanoTime() - t0) / 1_000_000L;
-                            HttpResponse resp = rr.response();
-                            row.status = resp == null ? -1 : (resp.statusCode() & 0xFFFF);
-                            row.length = resp == null ? 0 : resp.toByteArray().length();
-                            if (mode == StorageMode.FULL || mode == StorageMode.REQUESTS) {
-                                row.request = request;
-                            }
-                            if (mode == StorageMode.FULL || mode == StorageMode.RESPONSES) {
-                                row.response = resp;
-                            }
-                        } catch (Exception ex) {
-                            row.status = -1;
-                            row.error = ex.getMessage();
-                        }
-                        buffer.add(row);
-                        sent[0]++;
-                        long now = System.currentTimeMillis();
-                        if (buffer.size() >= UI_BATCH || now - lastFlush[0] > 250) {
-                            flushRows(buffer);
-                            lastFlush[0] = now;
-                            final int done = sent[0];
-                            SwingUtilities.invokeLater(() ->
-                                    status.setText("Sent " + done + (cancelled ? " (stopping)" : "") + " ..."));
-                        }
+                        recordRow(buffer, sendVariant(service, updateCL, mode, v), sent, lastFlush);
                         return !cancelled;
                     });
+            // Whole-region variants (replace the entire marked text), sent after the permutations.
+            for (Variant v : RequestVariantEngine.wholeRegion(template, regionEncoders)) {
+                if (cancelled) {
+                    break;
+                }
+                recordRow(buffer, sendVariant(service, updateCL, mode, v), sent, lastFlush);
+            }
         } finally {
             flushRows(buffer);
             final int done = sent[0];
@@ -468,6 +480,44 @@ public class EncodePermTab extends JPanel {
                 status.setText((cancelled ? "Stopped. " : "Done. ")
                         + done + " request(s) sent, kept: " + mode.label);
             });
+        }
+    }
+
+    /** Send one variant and build its result row, honouring the storage mode. */
+    private Row sendVariant(HttpService service, boolean updateCL, StorageMode mode, Variant v) {
+        Row row = new Row(v);
+        try {
+            HttpRequest request = buildRequest(service, v.request, updateCL);
+            long t0 = System.nanoTime();
+            HttpRequestResponse rr = api.http().sendRequest(request);
+            row.timeMs = (System.nanoTime() - t0) / 1_000_000L;
+            HttpResponse resp = rr.response();
+            row.status = resp == null ? -1 : (resp.statusCode() & 0xFFFF);
+            row.length = resp == null ? 0 : resp.toByteArray().length();
+            if (mode == StorageMode.FULL || mode == StorageMode.REQUESTS) {
+                row.request = request;
+            }
+            if (mode == StorageMode.FULL || mode == StorageMode.RESPONSES) {
+                row.response = resp;
+            }
+        } catch (Exception ex) {
+            row.status = -1;
+            row.error = ex.getMessage();
+        }
+        return row;
+    }
+
+    /** Buffer a completed row and flush to the table periodically (attack thread). */
+    private void recordRow(List<Row> buffer, Row row, int[] sent, long[] lastFlush) {
+        buffer.add(row);
+        sent[0]++;
+        long now = System.currentTimeMillis();
+        if (buffer.size() >= UI_BATCH || now - lastFlush[0] > 250) {
+            flushRows(buffer);
+            lastFlush[0] = now;
+            final int done = sent[0];
+            SwingUtilities.invokeLater(() ->
+                    status.setText("Sent " + done + (cancelled ? " (stopping)" : "") + " ..."));
         }
     }
 

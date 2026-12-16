@@ -280,19 +280,44 @@ public final class Encoders {
     private static final Map<Character, String> HOMOGLYPH = new LinkedHashMap<>();
 
     static {
-        HOMOGLYPH.put('<', "‹"); // ‹ single left angle quote
-        HOMOGLYPH.put('>', "›"); // ›
-        HOMOGLYPH.put('/', "∕"); // ∕ division slash
-        HOMOGLYPH.put('\\', "⧵"); // ⧵ reverse solidus operator
-        HOMOGLYPH.put('\'', "′"); // ′ prime
-        HOMOGLYPH.put('"', "″"); // ″ double prime
-        HOMOGLYPH.put('a', "а"); // Cyrillic а
-        HOMOGLYPH.put('c', "с"); // Cyrillic с
-        HOMOGLYPH.put('e', "е"); // Cyrillic е
-        HOMOGLYPH.put('o', "о"); // Cyrillic о
-        HOMOGLYPH.put('p', "р"); // Cyrillic р
-        HOMOGLYPH.put('x', "х"); // Cyrillic х
-        HOMOGLYPH.put('i', "і"); // Cyrillic і
+        // Symbols
+        HOMOGLYPH.put('<', "‹"); // single left angle quote
+        HOMOGLYPH.put('>', "›"); // single right angle quote
+        HOMOGLYPH.put('/', "∕"); // division slash
+        HOMOGLYPH.put('\\', "⧵"); // reverse solidus operator
+        HOMOGLYPH.put('\'', "′"); // prime
+        HOMOGLYPH.put('"', "″"); // double prime
+        HOMOGLYPH.put(';', ";"); // Greek question mark
+        HOMOGLYPH.put('.', "․"); // one dot leader
+        HOMOGLYPH.put('-', "‐"); // hyphen
+        HOMOGLYPH.put(':', "∶"); // ratio
+        // Lower-case Latin -> Cyrillic look-alikes
+        HOMOGLYPH.put('a', "а");
+        HOMOGLYPH.put('c', "с");
+        HOMOGLYPH.put('e', "е");
+        HOMOGLYPH.put('i', "і");
+        HOMOGLYPH.put('j', "ј");
+        HOMOGLYPH.put('o', "о");
+        HOMOGLYPH.put('p', "р");
+        HOMOGLYPH.put('s', "ѕ");
+        HOMOGLYPH.put('x', "х");
+        HOMOGLYPH.put('y', "у");
+        // Upper-case Latin -> Cyrillic look-alikes
+        HOMOGLYPH.put('A', "А");
+        HOMOGLYPH.put('B', "В");
+        HOMOGLYPH.put('C', "С");
+        HOMOGLYPH.put('E', "Е");
+        HOMOGLYPH.put('H', "Н");
+        HOMOGLYPH.put('I', "І");
+        HOMOGLYPH.put('J', "Ј");
+        HOMOGLYPH.put('K', "К");
+        HOMOGLYPH.put('M', "М");
+        HOMOGLYPH.put('O', "О");
+        HOMOGLYPH.put('P', "Р");
+        HOMOGLYPH.put('S', "Ѕ");
+        HOMOGLYPH.put('T', "Т");
+        HOMOGLYPH.put('X', "Х");
+        HOMOGLYPH.put('Y', "У");
     }
 
     static {

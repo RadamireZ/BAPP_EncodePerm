@@ -2,6 +2,7 @@ package com.encodeperm;
 
 import com.encodeperm.Encoders.CharEncoder;
 import com.encodeperm.Encoders.Named;
+import com.encodeperm.Encoders.StringEncoder;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -107,6 +108,71 @@ public final class RequestVariantEngine {
         }
         slotCountOut[0] = slots;
         return parts;
+    }
+
+    /** The inner text of every well-formed tag pair, in order. */
+    private static List<String> markedRegions(String template) {
+        List<String> inners = new ArrayList<>();
+        int idx = 0;
+        while (true) {
+            int open = template.indexOf(OPEN_TAG, idx);
+            if (open < 0) {
+                break;
+            }
+            int innerStart = open + OPEN_TAG.length();
+            int close = template.indexOf(CLOSE_TAG, innerStart);
+            if (close < 0) {
+                break;
+            }
+            inners.add(template.substring(innerStart, close));
+            idx = close + CLOSE_TAG.length();
+        }
+        return inners;
+    }
+
+    /** Replace each tag pair's content with {@code enc(content)} and drop the tags. */
+    private static String replaceRegions(String template, StringEncoder enc) {
+        StringBuilder sb = new StringBuilder();
+        int idx = 0;
+        while (true) {
+            int open = template.indexOf(OPEN_TAG, idx);
+            if (open < 0) {
+                sb.append(template, idx, template.length());
+                break;
+            }
+            sb.append(template, idx, open);
+            int innerStart = open + OPEN_TAG.length();
+            int close = template.indexOf(CLOSE_TAG, innerStart);
+            if (close < 0) {
+                sb.append(template, open, template.length());
+                break;
+            }
+            sb.append(enc.encode(template.substring(innerStart, close)));
+            idx = close + CLOSE_TAG.length();
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Whole-region variants: for each string encoder, one request where every marked region is
+     * replaced by the encoding of its full text (not per character). The payload label is the
+     * encoded blob(s).
+     */
+    public static List<Variant> wholeRegion(String template, List<Named<StringEncoder>> encoders) {
+        List<Variant> out = new ArrayList<>();
+        List<String> inners = markedRegions(template);
+        for (Named<StringEncoder> e : encoders) {
+            String req = replaceRegions(template, e.encoder);
+            StringBuilder label = new StringBuilder();
+            for (String inner : inners) {
+                if (label.length() > 0) {
+                    label.append(' ');
+                }
+                label.append(e.encoder.encode(inner));
+            }
+            out.add(new Variant(req, label.toString(), false));
+        }
+        return out;
     }
 
     /** True if the template contains at least one well-formed tag pair. */
