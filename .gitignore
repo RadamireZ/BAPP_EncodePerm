@@ -1,0 +1,20 @@
+# Build output
+build/
+.gradle/
+
+# Downloaded compile-only dependency (fetched by build.sh / Gradle)
+libs/*.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS
+.DS_Store
+
+# Local Claude Code profile (not part of the extension)
+CLAUDE.md

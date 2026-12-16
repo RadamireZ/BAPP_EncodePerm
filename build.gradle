@@ -1,0 +1,33 @@
+plugins {
+    id 'java'
+}
+
+group = 'com.encodeperm'
+version = '1.0.0'
+
+java {
+    // Target Java 17 bytecode (runs on Burp's bundled JRE) using whatever JDK 17+ is installed.
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Provided by Burp Suite at runtime; never bundle it into the extension jar.
+    compileOnly 'net.portswigger.burp.extensions:montoya-api:2026.7'
+}
+
+jar {
+    archiveBaseName = 'encodeperm'
+    manifest {
+        attributes('Implementation-Title': 'EncodePerm',
+                   'Implementation-Version': project.version)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
