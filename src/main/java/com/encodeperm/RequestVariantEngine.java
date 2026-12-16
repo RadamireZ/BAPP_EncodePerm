@@ -4,6 +4,7 @@ import com.encodeperm.Encoders.CharEncoder;
 import com.encodeperm.Encoders.Named;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -42,19 +43,28 @@ public final class RequestVariantEngine {
         }
     }
 
-    /** Result of a generation run. */
+    /** Result of a generation or streaming run. {@code variants} is null for streaming runs. */
     public static final class Result {
         public final List<Variant> variants;
         public final int slotCount;
         public final long totalCombinations;
         public final boolean truncated;
+        public final int produced;
 
-        Result(List<Variant> variants, int slotCount, long totalCombinations, boolean truncated) {
+        Result(List<Variant> variants, int slotCount, long totalCombinations, boolean truncated,
+               int produced) {
             this.variants = variants;
             this.slotCount = slotCount;
             this.totalCombinations = totalCombinations;
             this.truncated = truncated;
+            this.produced = produced;
         }
+    }
+
+    /** Receives generated variants one at a time; return false to stop the enumeration. */
+    @FunctionalInterface
+    public interface VariantSink {
+        boolean accept(int index, Variant variant);
     }
 
     /** A piece of the template: either literal text, or a single code-point slot to encode. */
@@ -164,12 +174,34 @@ public final class RequestVariantEngine {
     }
 
     /**
-     * Generate the original request plus every combination of the marked slots. Each slot
-     * independently ranges over its {@link #slotCandidates}: the original character, optional
-     * upper/lower case variants, and each selected encoder applied to each of those forms.
+     * Cheap estimate (slot count and total combinations) without generating or storing anything.
      */
-    public static Result generate(String template, List<Named<CharEncoder>> encoders,
+    public static Result estimate(String template, List<Named<CharEncoder>> encoders,
                                   boolean casePermutations) {
+        int[] slotCountOut = new int[1];
+        List<Part> parts = parse(template, slotCountOut);
+        int slots = slotCountOut[0];
+        if (slots == 0) {
+            return new Result(null, 0, 0, false, 0);
+        }
+        List<List<String>> cand = new ArrayList<>();
+        for (Part p : parts) {
+            if (p.literal == null) {
+                cand.add(slotCandidates(p.codePoint, encoders, casePermutations));
+            }
+        }
+        return new Result(null, slots, product(cand), false, 0);
+    }
+
+    /**
+     * Stream the original request plus every combination of the marked slots to {@code sink}, one at
+     * a time, without materialising the whole list. Each slot independently ranges over its
+     * {@link #slotCandidates}. The original is emitted first (index 0). Enumeration stops when the
+     * sink returns false, {@code cap} variants have been produced, or the space is exhausted. When
+     * {@code dedup} is false no de-duplication set is kept (lowest memory; may repeat requests).
+     */
+    public static Result stream(String template, List<Named<CharEncoder>> encoders,
+                                boolean casePermutations, int cap, boolean dedup, VariantSink sink) {
         int[] slotCountOut = new int[1];
         List<Part> parts = parse(template, slotCountOut);
         int slots = slotCountOut[0];
@@ -182,20 +214,23 @@ public final class RequestVariantEngine {
             }
         }
 
-        List<Variant> out = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
+        Set<String> seen = dedup ? new HashSet<>() : null;
+        int produced = 0;
 
-        // Row 0: original, tags stripped, nothing encoded.
-        String[] originalValues = new String[slots];
+        String[] values = new String[slots];
         for (int i = 0; i < slots; i++) {
-            originalValues[i] = new String(Character.toChars(slotCps[i]));
+            values[i] = new String(Character.toChars(slotCps[i]));
         }
-        String original = render(parts, originalValues);
-        out.add(new Variant(original, "(original)", true));
-        seen.add(original);
-
+        String original = render(parts, values);
+        if (dedup) {
+            seen.add(original);
+        }
+        produced++;
+        if (!sink.accept(0, new Variant(original, "(original)", true))) {
+            return new Result(null, slots, slots == 0 ? 0 : -1, false, produced);
+        }
         if (slots == 0) {
-            return new Result(out, slots, 0, false);
+            return new Result(null, 0, 0, false, produced);
         }
 
         List<List<String>> cand = new ArrayList<>();
@@ -205,7 +240,6 @@ public final class RequestVariantEngine {
         long total = product(cand);
 
         int[] choice = new int[slots];
-        String[] values = new String[slots];
         boolean truncated = false;
         while (true) {
             StringBuilder payload = new StringBuilder();
@@ -214,14 +248,17 @@ public final class RequestVariantEngine {
                 payload.append(values[i]);
             }
             String req = render(parts, values);
-            if (seen.add(req)) {
-                out.add(new Variant(req, payload.toString(), false));
-                if (out.size() >= VARIANT_CAP) {
+            boolean duplicate = dedup && !seen.add(req);
+            if (!duplicate) {
+                if (!sink.accept(produced, new Variant(req, payload.toString(), false))) {
+                    return new Result(null, slots, total, false, produced);
+                }
+                produced++;
+                if (produced >= cap) {
                     truncated = !isLast(choice, cand);
                     break;
                 }
             }
-            // odometer increment; each digit's base is that slot's candidate-list size
             int p = slots - 1;
             while (p >= 0) {
                 choice[p]++;
@@ -235,7 +272,22 @@ public final class RequestVariantEngine {
                 break;
             }
         }
-        return new Result(out, slots, total, truncated);
+        return new Result(null, slots, total, truncated, produced);
+    }
+
+    /**
+     * Materialise the original request plus every combination (up to {@code cap}) into a list.
+     * Used for preview; the attack path uses {@link #stream} to avoid holding everything in memory.
+     */
+    public static Result generate(String template, List<Named<CharEncoder>> encoders,
+                                  boolean casePermutations, int cap) {
+        List<Variant> list = new ArrayList<>();
+        Result r = stream(template, encoders, casePermutations, cap, true,
+                (i, v) -> {
+                    list.add(v);
+                    return true;
+                });
+        return new Result(list, r.slotCount, r.totalCombinations, r.truncated, list.size());
     }
 
     private static boolean isLast(int[] choice, List<List<String>> cand) {

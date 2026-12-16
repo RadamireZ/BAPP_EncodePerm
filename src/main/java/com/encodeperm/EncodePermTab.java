@@ -18,8 +18,11 @@ import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.ButtonGroup;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.JSplitPane;
@@ -59,6 +62,8 @@ public class EncodePermTab extends JPanel {
             new JCheckBox("Case permutations (a/A for marked letters)", false);
     private final JCheckBox urlRepeatBox = new JCheckBox("URL encode x", true);
     private final JSpinner urlRepeatSpinner = new JSpinner(new SpinnerNumberModel(2, 1, 12, 1));
+    private final JSpinner maxPermSpinner =
+            new JSpinner(new SpinnerNumberModel(RequestVariantEngine.VARIANT_CAP, 1, 5_000_000, 500));
 
     private final JTextArea requestArea = new JTextArea(14, 72);
     private final List<JCheckBox> charBoxes = new ArrayList<>();
@@ -108,6 +113,8 @@ public class EncodePermTab extends JPanel {
         target.add(caseBox);
         target.add(urlRepeatBox);
         target.add(urlRepeatSpinner);
+        target.add(new JLabel("Max permutations:"));
+        target.add(maxPermSpinner);
         p.add(target, BorderLayout.NORTH);
 
         requestArea.setFont(new java.awt.Font("monospaced", java.awt.Font.PLAIN, 12));
@@ -141,6 +148,7 @@ public class EncodePermTab extends JPanel {
                 {"double", "Double-layer encoders (stacked)"},
                 {"space", "Space substitutions"},
                 {"alt", "Alternative / Unicode"},
+                {"insert", "Zero-width / combining (appended)"},
         };
         for (String[] g : groups) {
             JPanel section = new JPanel();
@@ -261,41 +269,56 @@ public class EncodePermTab extends JPanel {
         return list;
     }
 
-    private Result generate() {
-        String template = requestArea.getText();
-        if (!RequestVariantEngine.hasMarker(template)) {
+    /** How much of each request/response to keep in memory during an attack. */
+    private enum StorageMode {
+        FULL("requests + responses"),
+        RESPONSES("responses only"),
+        REQUESTS("requests only"),
+        NONE("memory-free (status + size only)");
+
+        final String label;
+
+        StorageMode(String label) {
+            this.label = label;
+        }
+    }
+
+    private static final int PREVIEW_LIMIT = 5_000;
+    private static final int UI_BATCH = 200;
+
+    /** Validate the template and selected options; returns null (and sets status) if not ready. */
+    private boolean checkReady() {
+        if (!RequestVariantEngine.hasMarker(requestArea.getText())) {
             status.setText("No marker found. Wrap the character(s) to attack in "
                     + RequestVariantEngine.OPEN_TAG + "..." + RequestVariantEngine.CLOSE_TAG + ".");
-            return null;
+            return false;
         }
-        List<Named<CharEncoder>> encoders = selectedEncoders();
-        boolean casePerm = caseBox.isSelected();
-        if (encoders.isEmpty() && !casePerm) {
+        if (selectedEncoders().isEmpty() && !caseBox.isSelected()) {
             status.setText("Select at least one encoder (or enable Case permutations).");
-            return null;
+            return false;
         }
-        // The engine always keeps each marked char's original form as an option, so permutations
-        // include e.g. (char1 encoded, char2 original) and (char1 original, char2 encoded).
-        return RequestVariantEngine.generate(template, encoders, casePerm);
+        return true;
     }
 
     private void preview() {
-        Result r = generate();
-        if (r == null) {
+        if (!checkReady()) {
             return;
         }
+        int cap = Math.min((Integer) maxPermSpinner.getValue(), PREVIEW_LIMIT);
+        Result r = RequestVariantEngine.generate(requestArea.getText(), selectedEncoders(),
+                caseBox.isSelected(), cap);
         resultsModel.setVariants(r.variants);
-        status.setText(statusFor(r) + " — preview only, not sent.");
+        status.setText(statusFor(r) + " — preview only (up to " + PREVIEW_LIMIT + "), not sent.");
     }
 
     private String statusFor(Result r) {
-        String msg = r.variants.size() + " request(s), " + r.slotCount + " marked char(s)";
+        String msg = r.produced + " request(s), " + r.slotCount + " marked char(s)";
         if (r.slotCount > 0) {
             msg += ", ~" + (r.totalCombinations == Long.MAX_VALUE ? "a huge number" : r.totalCombinations)
                     + " combinations";
         }
         if (r.truncated) {
-            msg += " (capped at " + RequestVariantEngine.VARIANT_CAP + ")";
+            msg += " (capped)";
         }
         return msg;
     }
@@ -317,65 +340,145 @@ public class EncodePermTab extends JPanel {
         return HttpService.httpService(host, port, secure);
     }
 
+    /** Intruder-style prompt: ask what to keep in memory. Returns null if the user cancels. */
+    private StorageMode askStorageMode(long total, int cap) {
+        String est;
+        if (total == Long.MAX_VALUE) {
+            est = "a very large number of";
+        } else {
+            long capped = Math.min(total + 1, cap); // +1 for the original row
+            est = capped + (total + 1 > cap ? " (capped from ~" + total + ")" : "") + "";
+        }
+        JPanel panel = new JPanel(new GridLayout(0, 1, 0, 2));
+        panel.add(new JLabel("About to send up to " + est + " requests."));
+        panel.add(new JLabel("What should EncodePerm keep in memory? (less = safer for big runs)"));
+        JRadioButton full = new JRadioButton("Requests + responses (full detail, most memory)", true);
+        JRadioButton resp = new JRadioButton("Responses only");
+        JRadioButton req = new JRadioButton("Requests only");
+        JRadioButton none = new JRadioButton("Memory-free: status + size only (nothing stored)");
+        ButtonGroup bg = new ButtonGroup();
+        for (JRadioButton b : new JRadioButton[]{full, resp, req, none}) {
+            bg.add(b);
+            panel.add(b);
+        }
+        int res = JOptionPane.showConfirmDialog(this, panel, "EncodePerm — start attack",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
+        if (res != JOptionPane.OK_OPTION) {
+            return null;
+        }
+        if (resp.isSelected()) {
+            return StorageMode.RESPONSES;
+        }
+        if (req.isSelected()) {
+            return StorageMode.REQUESTS;
+        }
+        if (none.isSelected()) {
+            return StorageMode.NONE;
+        }
+        return StorageMode.FULL;
+    }
+
     private void startAttack() {
         if (attackThread != null && attackThread.isAlive()) {
             return;
         }
-        Result r = generate();
-        if (r == null) {
+        if (!checkReady()) {
             return;
         }
-        HttpService service = buildService();
+        final HttpService service = buildService();
         if (service == null) {
             status.setText("Set a target Host before starting the attack.");
             return;
         }
-        resultsModel.setVariants(r.variants);
+        final String template = requestArea.getText();
+        final List<Named<CharEncoder>> encoders = selectedEncoders();
+        final boolean casePerm = caseBox.isSelected();
+        final int cap = (Integer) maxPermSpinner.getValue();
 
+        Result est = RequestVariantEngine.estimate(template, encoders, casePerm);
+        final StorageMode mode = askStorageMode(est.totalCombinations, cap);
+        if (mode == null) {
+            status.setText("Attack cancelled.");
+            return;
+        }
+
+        resultsModel.clear();
         cancelled = false;
         startButton.setEnabled(false);
         stopButton.setEnabled(true);
         final boolean updateCL = updateCLBox.isSelected();
 
-        attackThread = new Thread(() -> runAttack(service, updateCL, r), "encodeperm-attack");
+        attackThread = new Thread(
+                () -> runAttack(service, updateCL, mode, template, encoders, casePerm, cap),
+                "encodeperm-attack");
         attackThread.setDaemon(true);
         attackThread.start();
     }
 
-    private void runAttack(HttpService service, boolean updateCL, Result r) {
-        int total = r.variants.size();
+    private void runAttack(HttpService service, boolean updateCL, StorageMode mode, String template,
+                           List<Named<CharEncoder>> encoders, boolean casePerm, int cap) {
+        final List<Row> buffer = new ArrayList<>();
+        final long[] lastFlush = {System.currentTimeMillis()};
+        final int[] sent = {0};
         try {
-            for (int i = 0; i < total; i++) {
-                if (cancelled) {
-                    break;
-                }
-                final int row = i;
-                Variant v = r.variants.get(i);
-                try {
-                    HttpRequest request = buildRequest(service, v.request, updateCL);
-                    long t0 = System.nanoTime();
-                    HttpRequestResponse rr = api.http().sendRequest(request);
-                    long ms = (System.nanoTime() - t0) / 1_000_000L;
-                    HttpResponse resp = rr.response();
-                    int statusCode = resp == null ? -1 : (resp.statusCode() & 0xFFFF);
-                    int length = resp == null ? 0 : resp.toByteArray().length();
-                    SwingUtilities.invokeLater(() ->
-                            resultsModel.setResult(row, request, resp, statusCode, length, ms, null));
-                } catch (Exception ex) {
-                    SwingUtilities.invokeLater(() ->
-                            resultsModel.setResult(row, null, null, -1, 0, 0, ex.getMessage()));
-                }
-                final int done = i + 1;
-                SwingUtilities.invokeLater(() ->
-                        status.setText("Sent " + done + " / " + total + (cancelled ? " (stopping)" : "")));
-            }
+            // De-duplicate only when we are storing anyway; memory-free skips the dedup set.
+            boolean dedup = mode != StorageMode.NONE;
+            RequestVariantEngine.stream(template, encoders, casePerm, cap, dedup,
+                    (idx, v) -> {
+                        if (cancelled) {
+                            return false;
+                        }
+                        Row row = new Row(v);
+                        try {
+                            HttpRequest request = buildRequest(service, v.request, updateCL);
+                            long t0 = System.nanoTime();
+                            HttpRequestResponse rr = api.http().sendRequest(request);
+                            row.timeMs = (System.nanoTime() - t0) / 1_000_000L;
+                            HttpResponse resp = rr.response();
+                            row.status = resp == null ? -1 : (resp.statusCode() & 0xFFFF);
+                            row.length = resp == null ? 0 : resp.toByteArray().length();
+                            if (mode == StorageMode.FULL || mode == StorageMode.REQUESTS) {
+                                row.request = request;
+                            }
+                            if (mode == StorageMode.FULL || mode == StorageMode.RESPONSES) {
+                                row.response = resp;
+                            }
+                        } catch (Exception ex) {
+                            row.status = -1;
+                            row.error = ex.getMessage();
+                        }
+                        buffer.add(row);
+                        sent[0]++;
+                        long now = System.currentTimeMillis();
+                        if (buffer.size() >= UI_BATCH || now - lastFlush[0] > 250) {
+                            flushRows(buffer);
+                            lastFlush[0] = now;
+                            final int done = sent[0];
+                            SwingUtilities.invokeLater(() ->
+                                    status.setText("Sent " + done + (cancelled ? " (stopping)" : "") + " ..."));
+                        }
+                        return !cancelled;
+                    });
         } finally {
+            flushRows(buffer);
+            final int done = sent[0];
             SwingUtilities.invokeLater(() -> {
                 startButton.setEnabled(true);
                 stopButton.setEnabled(false);
-                status.setText((cancelled ? "Stopped. " : "Done. ") + statusFor(r));
+                status.setText((cancelled ? "Stopped. " : "Done. ")
+                        + done + " request(s) sent, kept: " + mode.label);
             });
         }
+    }
+
+    /** Move the attack thread's buffered rows into the table model on the EDT. */
+    private void flushRows(List<Row> buffer) {
+        if (buffer.isEmpty()) {
+            return;
+        }
+        List<Row> batch = new ArrayList<>(buffer);
+        buffer.clear();
+        SwingUtilities.invokeLater(() -> resultsModel.addBatch(batch));
     }
 
     private HttpRequest buildRequest(HttpService service, String raw, boolean updateCL) {
@@ -437,19 +540,13 @@ public class EncodePermTab extends JPanel {
             fireTableDataChanged();
         }
 
-        void setResult(int row, HttpRequest req, HttpResponse resp, int status, int length,
-                       long timeMs, String error) {
-            if (row < 0 || row >= rows.size()) {
+        void addBatch(List<Row> batch) {
+            if (batch.isEmpty()) {
                 return;
             }
-            Row r = rows.get(row);
-            r.request = req;
-            r.response = resp;
-            r.status = status;
-            r.length = length;
-            r.timeMs = timeMs;
-            r.error = error == null ? "" : error;
-            fireTableRowsUpdated(row, row);
+            int from = rows.size();
+            rows.addAll(batch);
+            fireTableRowsInserted(from, rows.size() - 1);
         }
 
         HttpRequest requestAt(int row) {

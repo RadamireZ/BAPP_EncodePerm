@@ -174,6 +174,30 @@ public final class Encoders {
 
         charEnc("html_dec_lf", "HTML dec &#N + newline terminator", cp -> "&#" + cp + "\n");
 
+        charEnc("url_mixed", "URL %Xx (mixed case)", cp -> {
+            StringBuilder sb = new StringBuilder();
+            for (byte b : utf8(cp)) {
+                String h = String.format("%02X", b & 0xFF);
+                sb.append('%').append(Character.toUpperCase(h.charAt(0)))
+                        .append(Character.toLowerCase(h.charAt(1)));
+            }
+            return sb.toString();
+        });
+
+        charEnc("html_hex_mixed", "HTML hex mixed case &#xN;", cp -> {
+            String h = Integer.toHexString(cp);
+            StringBuilder sb = new StringBuilder("&#x");
+            for (int i = 0; i < h.length(); i++) {
+                char c = h.charAt(i);
+                sb.append(i % 2 == 0 ? Character.toUpperCase(c) : Character.toLowerCase(c));
+            }
+            return sb.append(';').toString();
+        });
+
+        charEnc("bare_dec", "Decimal code (bare)", cp -> Integer.toString(cp));
+
+        charEnc("bare_hex", "Hex code (bare)", cp -> Integer.toHexString(cp));
+
         charEnc("raw", "Raw (unchanged)", Encoders::raw);
     }
 
@@ -226,7 +250,29 @@ public final class Encoders {
         charEnc("space", "space_plus", "Space -> + (form-urlencoded)", spaceTo("+"));
         charEnc("space", "space_vtab", "Space -> %0B (vertical tab)", spaceTo("%0B"));
         charEnc("space", "space_null", "Space -> %00 (null byte)", spaceTo("%00"));
-        charEnc("space", "space_comment", "Space -> /**/ (SQL comment)", spaceTo("/**/"));
+        charEnc("space", "space_nbsp_utf8", "Space -> %C2%A0 (UTF-8 NBSP)", spaceTo("%C2%A0"));
+        charEnc("space", "space_ls", "Space -> %E2%80%A8 (line separator)", spaceTo("%E2%80%A8"));
+        charEnc("space", "space_ps", "Space -> %E2%80%A9 (paragraph separator)", spaceTo("%E2%80%A9"));
+        charEnc("space", "space_nel", "Space -> %C2%85 (NEL)", spaceTo("%C2%85"));
+        charEnc("space", "space_fs", "Space -> %1C (file separator)", spaceTo("%1C"));
+        charEnc("space", "space_gs", "Space -> %1D (group separator)", spaceTo("%1D"));
+        charEnc("space", "space_rs", "Space -> %1E (record separator)", spaceTo("%1E"));
+        charEnc("space", "space_us", "Space -> %1F (unit separator)", spaceTo("%1F"));
+    }
+
+    // ---- zero-width / combining insertion ---------------------------------
+    // Append an invisible character after each marked character (signature breaking).
+
+    private static CharEncoder append(String suffix) {
+        return cp -> raw(cp) + suffix;
+    }
+
+    static {
+        charEnc("insert", "zw_zwsp", "Append ZERO WIDTH SPACE (U+200B)", append("​"));
+        charEnc("insert", "zw_zwnj", "Append ZERO WIDTH NON-JOINER (U+200C)", append("‌"));
+        charEnc("insert", "zw_zwj", "Append ZERO WIDTH JOINER (U+200D)", append("‍"));
+        charEnc("insert", "zw_bom", "Append ZERO WIDTH NO-BREAK SPACE (U+FEFF)", append("﻿"));
+        charEnc("insert", "zw_comb", "Append COMBINING ACUTE (U+0301)", append("́"));
     }
 
     // ---- alternative / Unicode encoders -----------------------------------
@@ -260,11 +306,27 @@ public final class Encoders {
         });
 
         // Overlong 2-byte UTF-8 for ASCII (e.g. '/' -> %C0%AF). Non-ASCII left unchanged.
-        charEnc("alt", "utf8_overlong", "UTF-8 overlong (ASCII)", cp -> {
+        charEnc("alt", "utf8_overlong", "UTF-8 overlong 2-byte (ASCII)", cp -> {
             if (cp <= 0x7F) {
                 int b1 = 0xC0 | (cp >> 6);
                 int b2 = 0x80 | (cp & 0x3F);
                 return String.format("%%%02X%%%02X", b1, b2);
+            }
+            return raw(cp);
+        });
+
+        // Overlong 3-byte UTF-8 for ASCII, e.g. '<' -> %E0%80%BC.
+        charEnc("alt", "utf8_overlong3", "UTF-8 overlong 3-byte (ASCII)", cp -> {
+            if (cp <= 0x7F) {
+                return String.format("%%E0%%%02X%%%02X", 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+            }
+            return raw(cp);
+        });
+
+        // Overlong 4-byte UTF-8 for ASCII, e.g. '<' -> %F0%80%80%BC.
+        charEnc("alt", "utf8_overlong4", "UTF-8 overlong 4-byte (ASCII)", cp -> {
+            if (cp <= 0x7F) {
+                return String.format("%%F0%%80%%%02X%%%02X", 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
             }
             return raw(cp);
         });
@@ -301,6 +363,14 @@ public final class Encoders {
             }
             return raw(cp);
         });
+    }
+
+    static {
+        // Extra double-layer combinations (defined here so the base encoders above are registered).
+        CharEncoder url = byId("url_upper");
+        charEnc("double", "overlong_url", "UTF-8 overlong then URL", compose(byId("utf8_overlong"), url));
+        charEnc("double", "unicode_html", "\\uXXXX then HTML dec", compose(byId("unicode_u"), byId("html_dec")));
+        charEnc("double", "html_dec_x2", "HTML dec then HTML dec", compose(byId("html_dec"), byId("html_dec")));
     }
 
     /**
