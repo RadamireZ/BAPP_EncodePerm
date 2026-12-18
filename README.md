@@ -235,6 +235,7 @@ permutations. Off by default. Example for `<encodeperm>admin</encodeperm>`:
 | Base64 URL-safe | `YWRtaW4=` |
 | Base64 (no padding) | `YWRtaW4` |
 | Hex | `61646d696e` |
+| Hex URL (`%XX`) | `%61%64%6d%69%6e` |
 
 ---
 

@@ -443,6 +443,14 @@ public final class Encoders {
             }
             return sb.toString();
         });
+
+        strEnc("hex_url", "Hex URL (%XX)", s -> {
+            StringBuilder sb = new StringBuilder();
+            for (byte b : s.getBytes(StandardCharsets.UTF_8)) {
+                sb.append('%').append(String.format("%02x", b & 0xFF));
+            }
+            return sb.toString();
+        });
     }
 
     // ---- accessors ---------------------------------------------------------
